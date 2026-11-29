@@ -1,6 +1,6 @@
-//! Effects and flow control shared by PSG and PCM tracks: vibrato, LFO2,
+//! Effects and flow control shared by PSG and PCM tracks: vibrato, (self.profile.periods + 0x200),
 //! repeats, voltas, and m4a's MidiKeyToFreq.
-use crate::driver::{Driver, FREQS, LFO2, SCALE, VIB};
+use crate::driver::Driver;
 use crate::mem::{s8, s16};
 
 impl Driver {
@@ -27,11 +27,11 @@ impl Driver {
         };
         t.w8(pos, t.u8(pos) + t.u8(step));
         let p = t.u8(pos);
-        let x = self.r8(VIB + (p & 15) as u32) * d;
+        let x = self.r8((self.profile.volume + 10) + (p & 15) as u32) * d;
         self.t().w16(out, if p & 0x10 != 0 { -x } else { x });
         self.g.w8(0x3b, 1);
     }
-    /// LFO2 (0x08011640 / 0x080126ac); offsets: acc, speed, index, mask, out.
+    /// (self.profile.periods + 0x200) (0x08011640 / 0x080126ac); offsets: acc, speed, index, mask, out.
     pub fn lfo2(&mut self, o: [usize; 5]) {
         let [acc, speed, idx, mask, out] = o;
         let t = self.t();
@@ -42,7 +42,9 @@ impl Driver {
         t.w16(acc, t.u16(acc) & 0xff);
         t.w8(idx, (t.u8(idx) + 1) & 0x7f);
         let i = t.u8(idx) as u32;
-        let v = (self.r8(LFO2 + i) | self.r8(LFO2 + i + 1) << 8) & self.tr().u16(mask);
+        let v = (self.r8((self.profile.periods + 0x200) + i)
+            | self.r8((self.profile.periods + 0x200) + i + 1) << 8)
+            & self.tr().u16(mask);
         self.t().w16(out, v);
         self.g.w8(0x3b, 1);
     }
@@ -144,8 +146,8 @@ impl Driver {
             fine = 255;
         }
         let val = |k: i64| {
-            let x = self.r8(SCALE + k as u32);
-            (self.r32(FREQS + (x as u32 & 15) * 4) as u64) >> (x >> 4)
+            let x = self.r8(self.profile.scale + k as u32);
+            (self.r32((self.profile.scale + 0xb4) + (x as u32 & 15) * 4) as u64) >> (x >> 4)
         };
         let (v1, v2) = (val(key), val(key + 1));
         let d = v2.wrapping_sub(v1) & 0xffff_ffff;

@@ -1,5 +1,5 @@
 //! PCM tracks driving m4a SoundChannels: 0x08011f9c onwards.
-use crate::driver::{Driver, PAN, PCM_DRUMS, SAMPLE_BANKS, SAMPLE_BASE, TRANSPOSE};
+use crate::driver::Driver;
 use crate::mem::{s8, s16};
 
 impl Driver {
@@ -142,7 +142,7 @@ impl Driver {
         let p = t.u16(0x10);
         let mut out = [0i64; 2];
         for (k, idx) in [p, 20 - p].into_iter().enumerate() {
-            let mut x = (v * self.r8(PAN + idx as u32)) >> 8;
+            let mut x = (v * self.r8((self.profile.volume + 26) + idx as u32)) >> 8;
             if t.u16(0x68) != 0 {
                 x = (x * t.u16(0x6a)) >> 4;
                 if t.u16(0x6a) == 0 {
@@ -170,11 +170,11 @@ impl Driver {
     fn sample(&mut self, local: i64) {
         self.t().w8(0x14, local);
         let bank = self.tr().u8(0x15);
-        let table = self.r32(SAMPLE_BANKS + 4 * bank as u32) as u32;
-        let wav = self.r32(table + 4 * local as u32) + SAMPLE_BASE as i64;
+        let table = self.r32(self.profile.sample_banks + 4 * bank as u32) as u32;
+        let wav = self.r32(table + 4 * local as u32) + self.profile.sample_base as i64;
         self.ch[self.cs].w32(0x24, wav);
         let tr = if bank == 0 {
-            self.r16(TRANSPOSE + 2 * (local & 0xff) as u32)
+            self.r16(self.profile.transpose + 2 * (local & 0xff) as u32)
         } else {
             0
         };
@@ -217,6 +217,7 @@ impl Driver {
             let b = self.byte();
             self.t().w8(0x26, b)
         }
+        let drum_table = self.profile.pcm_drums;
         let t = self.t();
         let mut v = ((op & 15) * 8 + s16(t.u16(0x4a)) + s16(t.u16(0x4c))) * t.u8(0x1a);
         if v < 0 {
@@ -226,11 +227,13 @@ impl Driver {
             v = 0x7fff;
         }
         t.w8(0x25, v >> 7);
-        if t.u8(0x26) > 0x4f {
+        if t.u8(0x26) > 0x4f
+            && let Some(drums) = drum_table
+        {
             let i = (t.u8(0x26) - 0x50) as u32;
-            let (local, tr) = (self.r16(PCM_DRUMS + 4 * i), self.r16(PCM_DRUMS + 4 * i + 2));
-            let bank0 = self.r32(SAMPLE_BANKS) as u32;
-            let wav = self.r32(bank0 + 4 * (local & 0xff) as u32) + SAMPLE_BASE as i64;
+            let (local, tr) = (self.r16(drums + 4 * i), self.r16(drums + 4 * i + 2));
+            let bank0 = self.r32(self.profile.sample_banks) as u32;
+            let wav = self.r32(bank0 + 4 * (local & 0xff) as u32) + self.profile.sample_base as i64;
             let t = self.t();
             t.w8(0x14, local);
             t.w16(0x2a, tr);

@@ -1,5 +1,5 @@
 //! PSG tracks (square 1/2, wave, control/drums, noise): 0x08010f18 onwards.
-use crate::driver::{Driver, NOISE, PERIOD_FRAC, PERIODS, WAVE_VOL};
+use crate::driver::Driver;
 use crate::mem::s8;
 
 impl Driver {
@@ -103,7 +103,7 @@ impl Driver {
         if kind == 2 {
             let v = s8(v);
             let v = if !(0..=4).contains(&v) { 4 } else { v };
-            let reg = self.r16(WAVE_VOL + 2 * v as u32);
+            let reg = self.r16(self.profile.volume + 2 * v as u32);
             self.iowrite(a, reg);
             self.soundcnt(pan);
             return;
@@ -135,16 +135,16 @@ impl Driver {
         };
         let trigger = self.g.u16(0x3c);
         if kind == 5 {
-            let v = self.r8(NOISE + semi) | duty | trigger;
+            let v = self.r8((self.profile.periods + 0x180) + semi) | duty | trigger;
             self.iowrite(freq_reg, v);
             return;
         }
         let frac = if frac != 0 {
-            (self.r8(PERIOD_FRAC + semi) * frac) >> 8
+            (self.r8((self.profile.periods + 0x100) + semi) * frac) >> 8
         } else {
             0
         };
-        let period = (self.r16(PERIODS + 2 * semi) + frac) & 0x7ff;
+        let period = (self.r16(self.profile.periods + 2 * semi) + frac) & 0x7ff;
         self.iowrite(freq_reg, period | trigger);
         let v = self.ioread(vol_reg) | duty;
         self.iowrite(vol_reg, v);

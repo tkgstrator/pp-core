@@ -3,27 +3,11 @@
 //! byte layouts so offsets match the disassembly. This file: requests,
 //! track start/stop and the 250 Hz tick; psg.rs and pcm.rs hold the tracks.
 use crate::apu::Apu;
+use crate::descriptor::{Descriptor, Slot};
 use crate::mem::Mem;
+use crate::profile::Profile;
 use crate::rom::Rom;
 use std::rc::Rc;
-
-pub const BGM_TABLE: u32 = 0x08135c0c;
-pub const SE_TABLE: u32 = 0x0813a568;
-pub const PERIODS: u32 = 0x080fbab4;
-pub const PERIOD_FRAC: u32 = 0x080fbbb4;
-pub const NOISE: u32 = 0x080fbc34;
-pub const LFO2: u32 = 0x080fbcb4;
-pub const WAVES: u32 = 0x080fbd34;
-pub const WAVE_VOL: u32 = 0x0813d36c;
-pub const VIB: u32 = 0x0813d376;
-pub const PAN: u32 = 0x0813d386;
-pub const DRUM_STREAMS: u32 = 0x0855e574;
-pub const PCM_DRUMS: u32 = 0x0855e318;
-pub const SAMPLE_BANKS: u32 = 0x0855e2a0;
-pub const TRANSPOSE: u32 = 0x0855e2a8;
-pub const SAMPLE_BASE: u32 = 0x08722da8;
-pub const SCALE: u32 = 0x08554408;
-pub const FREQS: u32 = 0x085544bc;
 
 /// Fixed PSG slot fields: SOUNDCNT_L enable mask, volume/duty and frequency
 /// registers (IO offsets; 0 = the control track's dummy registers).
@@ -45,6 +29,7 @@ pub struct Request {
 
 pub struct Driver {
     pub rom: Rc<Rom>,
+    pub(crate) profile: Profile,
     pub g: Mem,
     pub psg: Vec<Mem>,
     pub pcm: Vec<Mem>,
@@ -86,6 +71,7 @@ impl Driver {
             slot.w8(3, i as i64);
         }
         let mut d = Driver {
+            profile: rom.profile.unwrap_or(Profile::PP6),
             rom,
             g: Mem::new(0x58),
             psg,
@@ -155,60 +141,41 @@ impl Driver {
 
     // ================= start / stop =================
     fn start(&mut self, se: bool, mut id: i64) {
-        if !se && id == 0x7d {
-            id = 0x7c; // 0x0800f438 replays 0x7d as 0x7c
-        }
-        let e = (if se { SE_TABLE } else { BGM_TABLE }) + id as u32 * 12;
-        let flags = self.r32(e);
-        let prio = self.r16(e + 4) & 0xff;
-        let (lo, hi) = (flags & 0xff, flags & 0x7f00);
-        let n = (lo & 0x3f).count_ones() + hi.count_ones();
-        if flags == 0 || n == 0 || n > 12 {
+        let Some(profile) = self.rom.profile else {
             return;
+        };
+        if profile.name == "pp6" && !se && id == 0x7d {
+            id = 0x7c; // PP6 rewrites the runtime request.
         }
-        let list = self.r32(e + 8) as u32;
-        let ptrs: Vec<i64> = if n > 1 {
-            (0..n).map(|k| self.r32(list + 4 * k)).collect()
-        } else {
-            vec![list as i64]
+        let Some(desc) = Descriptor::read(&self.rom, profile, se, id as u32) else {
+            return;
         };
         if !se {
             self.stop_bgm();
         }
         let req = Request {
             id,
-            prio,
+            prio: desc.priority,
             cat: if se { 2 } else { 1 },
             param: 0,
         };
-        let (mut k, mut mask) = (0, 0);
-        for (bit, slot, en) in [
-            (1, 0, 0x1100),
-            (2, 1, 0x2200),
-            (4, 2, 0x4400),
-            (0x10, 3, 0x8800),
-            (8, 5, 0x8800),
-        ] {
-            if lo & bit != 0 {
-                let slot = if se && bit == 1 { 4 } else { slot };
-                if bit == 1 {
-                    self.iowrite(0x4000060, 8);
+        let mut mask = 0;
+        for (slot, ptr) in desc.tracks {
+            match slot {
+                Slot::Psg(slot, enabled) => {
+                    if slot == 0 || slot == 4 {
+                        self.iowrite(0x4000060, 8);
+                    }
+                    self.psg_init(slot, &req, ptr);
+                    mask |= enabled;
                 }
-                self.psg_init(slot, &req, ptrs[k]);
-                k += 1;
-                mask |= en;
+                Slot::Pcm(slot) => self.pcm_init(slot, &req, ptr),
             }
         }
         if mask != 0 {
             let v = self.g.u16(0x3e) | mask;
             self.g.w16(0x3e, v);
             self.iowrite(0x4000080, v);
-        }
-        for i in 0..7 {
-            if hi & (0x100 << i) != 0 {
-                self.pcm_init(i, &req, ptrs[k]);
-                k += 1;
-            }
         }
     }
 

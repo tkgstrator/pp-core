@@ -1,5 +1,5 @@
 //! PSG opcodes (handler table 0x0855e374): timbre, panning, drums, loops.
-use crate::driver::{DRUM_STREAMS, Driver, Request, WAVES};
+use crate::driver::{Driver, Request};
 use crate::mem::s8;
 
 impl Driver {
@@ -24,7 +24,7 @@ impl Driver {
             2 => {
                 self.iowrite(0x4000070, 0x40);
                 for i in 0..8u32 {
-                    let w = self.r16(WAVES + b as u32 * 16 + 2 * i);
+                    let w = self.r16((self.profile.periods + 0x280) + b as u32 * 16 + 2 * i);
                     self.iowrite(0x4000090 + 2 * i as i64, w);
                 }
                 let v = self.g.u16(0x3e) & 0xbbff;
@@ -73,7 +73,7 @@ impl Driver {
         let v = self.g.u16(0x3e) | 0x8800;
         self.g.w16(0x3e, v);
         self.iowrite(0x4000080, v);
-        let ptr = self.r32(DRUM_STREAMS + 4 * (pitch - 0x50) as u32);
+        let ptr = self.r32(self.profile.drums + 4 * (pitch - 0x50) as u32);
         self.psg_init(
             5,
             &Request {

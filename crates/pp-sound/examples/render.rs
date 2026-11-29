@@ -1,6 +1,6 @@
-//! Render PP6 sound natively, for comparing with emulator recordings:
+//! Render a supported Pawapoke GBA cartridge natively, for comparing with emulator recordings:
 //!   cargo run --release -p pp-sound --example render -- DATA OUT.wav bgm|se ID SECONDS
-//! DATA is a pp-extract sound blob or a whole (possibly patched) ROM image.
+//! DATA is a PP6 sound blob or a supported whole GBA ROM image.
 //! The WAV is 32,768 Hz stereo in mGBA's output units (48 per DAC step).
 use pp_sound::{NATIVE_RATE, Player, Rom};
 use std::io::Write;
@@ -11,6 +11,10 @@ fn main() {
     assert!(a.len() == 6, "usage: render DATA OUT.wav bgm|se ID SECONDS");
     let data = std::fs::read(&a[1]).expect("read data");
     let rom = Rom::from_blob(&data).unwrap_or_else(|| Rom::from_image(&data));
+    assert!(
+        rom.profile_name().is_some(),
+        "unsupported GBA cartridge profile"
+    );
     let mut player = Player::new(Rc::new(rom));
     // PP_TIMING=timer,counter,vblank,latency (cycles) lines up with an mGBA recording.
     if let Ok(t) = std::env::var("PP_TIMING") {

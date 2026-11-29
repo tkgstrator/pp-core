@@ -1,10 +1,13 @@
 //! ROM bytes by GBA address, from a pp-extract sound blob or a whole ROM.
+use crate::profile::Profile;
 use std::cell::Cell;
 
 pub struct Rom {
     /// (ROM offset, bytes), sorted by offset.
     chunks: Vec<(u32, Vec<u8>)>,
     last: Cell<usize>,
+    pub(crate) profile: Option<Profile>,
+    pub(crate) appended_bgm: bool,
 }
 
 impl Rom {
@@ -27,6 +30,8 @@ impl Rom {
         chunks.sort_by_key(|c| c.0);
         Some(Rom {
             chunks,
+            profile: Some(Profile::PP6),
+            appended_bgm: true,
             last: Cell::new(0),
         })
     }
@@ -35,8 +40,18 @@ impl Rom {
     pub fn from_image(rom: &[u8]) -> Rom {
         Rom {
             chunks: vec![(0, rom.to_vec())],
+            appended_bgm: false,
+            profile: rom
+                .get(0xac..0xb0)
+                .zip(rom.get(0xbc))
+                .and_then(|(code, &revision)| Profile::select(code, revision)),
             last: Cell::new(0),
         }
+    }
+
+    /// Name of the verified cartridge layout, if recognized by game code and revision.
+    pub fn profile_name(&self) -> Option<&'static str> {
+        self.profile.map(|p| p.name)
     }
 
     /// The bytes from `addr` to the end of its chunk (empty if not present).
