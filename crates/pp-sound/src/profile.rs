@@ -13,6 +13,7 @@ pub(crate) struct PcmClock {
     pub samples: usize,
     pub fifo_cycles: u64,
     pub div_freq: u64,
+    pub mix_delay: u64,
     /// Older m4a mixers advance in source-rate units instead of Q23.
     pub phase_hz: Option<u64>,
 }
@@ -23,12 +24,14 @@ impl PcmClock {
         fifo_cycles: 798,
         div_freq: 399,
         phase_hz: None,
+        mix_delay: 0,
     };
     const SAMPLES_448: Self = Self {
         samples: 448,
         fifo_cycles: 627,
         div_freq: 313,
         phase_hz: None,
+        mix_delay: 0,
     };
 }
 
@@ -169,6 +172,8 @@ impl Profile {
         let pcm_clock = match code {
             b"AP3J" => PcmClock {
                 phase_hz: Some(26_758),
+                // The PP3 main loop calls SoundMain around VCOUNT 169.
+                mix_delay: 9 * 1232,
                 ..PcmClock::SAMPLES_448
             },
             b"AP4J" | b"A5PJ" => PcmClock::SAMPLES_448,

@@ -1,5 +1,5 @@
 //! The GBA sound hardware timeline: timer 2 runs the driver at 249.9 Hz,
-//! VBlank runs m4a SoundMain, the 512 Hz frame sequencer clocks the PSG, and
+//! m4a SoundMain runs once per frame, the 512 Hz frame sequencer clocks the PSG, and
 //! the DACs are sampled every 512 cycles (32,768 Hz, like mGBA).
 use crate::driver::Driver;
 use crate::m4a::{M4a, Segment};
@@ -22,7 +22,7 @@ pub struct Player {
     next_vblank: u64,
     next_seq: u64,
     segments: VecDeque<(u64, Segment)>,
-    /// Cycles between SoundMain mixing a segment and the FIFO DMA playing it.
+    /// Cycles from the VBlank anchor to FIFO DMA playback.
     pcm_latency: u64,
     /// Output resampling and the analog high-pass (game output only).
     volume: f32,
@@ -55,7 +55,7 @@ impl Player {
     }
     /// Line the hardware clocks up with a recording: the first timer-2 tick
     /// and VBlank (in cycles from now), the driver's tick counter, and the
-    /// PCM latency in cycles.
+    /// FIFO playback delay from the VBlank anchor, in cycles.
     pub fn set_timing(&mut self, timer: u64, counter: u32, vblank: u64, latency: u64) {
         self.next_timer = self.now + timer;
         self.next_vblank = self.now + vblank;
@@ -89,7 +89,8 @@ impl Player {
         let t = self.now;
         let clock = self.driver.profile.pcm_clock;
         loop {
-            let next = self.next_timer.min(self.next_vblank).min(self.next_seq);
+            let mix_at = self.next_vblank + clock.mix_delay;
+            let next = self.next_timer.min(mix_at).min(self.next_seq);
             if next > t {
                 break;
             }
@@ -103,7 +104,9 @@ impl Player {
             } else {
                 let rom = self.driver.rom.clone();
                 let seg = self.m4a.sound_main(&rom, &mut self.driver.ch, clock);
-                self.segments.push_back((next + self.pcm_latency, seg));
+                // DMA is paced by the frame and timer 0, not the CPU mixer.
+                let playback_at = (self.next_vblank + self.pcm_latency).max(mix_at);
+                self.segments.push_back((playback_at, seg));
                 self.next_vblank += VBLANK_CYCLES;
             }
         }
@@ -152,5 +155,24 @@ impl Player {
             }
             self.phase += step;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pp3_sound_main_waits_until_after_vblank_without_moving_fifo() {
+        let mut image = [0; 0xc0];
+        image[0xac..0xb0].copy_from_slice(b"AP3J");
+        let mut player = Player::new(Rc::new(Rom::from_image(&image)));
+        let mix_at = VBLANK_CYCLES + 9 * 1232;
+        while player.now < mix_at {
+            player.next_dac();
+            assert!(player.segments.is_empty());
+        }
+        player.next_dac();
+        assert_eq!(player.segments.front().unwrap().0, 2 * VBLANK_CYCLES);
     }
 }

@@ -68,3 +68,12 @@ PP3's earlier m4a mixer also uses a different resampling accumulator
 carry threshold is the output frequency, 26,758. The divisor 313 converts
 the remainder for interpolation only. Later cartridges accumulate in Q23
 with a step already multiplied by the frequency divisor.
+
+The PP3 main loop waits for VBlank, performs a frame update, and only then
+calls SoundMain through `0x08004cde` and `0x08089dfc`. A ROM probe around
+the SoundMain entry observed VCOUNT 169 in the normal case (occasionally
+later when the frame update or an interrupt ran longer). The standalone
+player approximates this with a fixed nine-scanline delay before mixing, not
+before FIFO playback. This lets timer-2 pitch updates that arrive shortly
+after VBlank affect the same PCM segment as on the cartridge, while keeping
+the existing frame-aligned DMA playback schedule.
