@@ -7,9 +7,35 @@ pub(crate) enum Format {
     FixedBgm,
 }
 
+/// Cartridge timer-0 period, DMA segment length and m4a frequency divisor.
+#[derive(Clone, Copy)]
+pub(crate) struct PcmClock {
+    pub samples: usize,
+    pub fifo_cycles: u64,
+    pub div_freq: u64,
+    /// Older m4a mixers advance in source-rate units instead of Q23.
+    pub phase_hz: Option<u64>,
+}
+
+impl PcmClock {
+    const SAMPLES_352: Self = Self {
+        samples: 352,
+        fifo_cycles: 798,
+        div_freq: 399,
+        phase_hz: None,
+    };
+    const SAMPLES_448: Self = Self {
+        samples: 448,
+        fifo_cycles: 627,
+        div_freq: 313,
+        phase_hz: None,
+    };
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Profile {
     pub name: &'static str,
+    pub pcm_clock: PcmClock,
     pub format: Format,
     pub bgm: u32,
     pub bgm_count: u32,
@@ -18,8 +44,8 @@ pub(crate) struct Profile {
     pub periods: u32,
     pub volume: u32,
     pub drums: u32,
-    /// The percussion voice override table is present in PP1+2 and PP6.
-    pub pcm_drums: Option<u32>,
+    /// PCM percussion sample and transposition table (four bytes per pitch).
+    pub pcm_drums: u32,
     pub sample_banks: u32,
     pub transpose: u32,
     pub sample_base: u32,
@@ -29,6 +55,7 @@ pub(crate) struct Profile {
 impl Profile {
     pub(crate) const PP6: Self = Self {
         name: "pp6",
+        pcm_clock: PcmClock::SAMPLES_352,
         format: Format::Packed12,
         bgm: 0x0813_5f0c,
         bgm_count: 153,
@@ -37,7 +64,7 @@ impl Profile {
         periods: 0x080f_bab4,
         volume: 0x0813_d36c,
         drums: 0x0855_e574,
-        pcm_drums: Some(0x0855_e318),
+        pcm_drums: 0x0855_e318,
         sample_banks: 0x0855_e2a0,
         transpose: 0x0855_e2a8,
         sample_base: 0x0872_2da8,
@@ -69,7 +96,7 @@ impl Profile {
                 0x107cd0,
                 0x144e48,
                 0x55c56c,
-                Some(0x55c310),
+                0x55c310,
                 0x55c298,
                 0x55c2a0,
                 0x728e34,
@@ -84,7 +111,7 @@ impl Profile {
                 0x8d300,
                 0xb50a4,
                 0x3bd750,
-                None,
+                0x3bd4f8,
                 0x3bd464,
                 0x3bd46c,
                 0x5d316c,
@@ -99,7 +126,7 @@ impl Profile {
                 0xceb1c,
                 0x117694,
                 0x513c60,
-                None,
+                0x513a02,
                 0x51399c,
                 0x5139a8,
                 0x6f101c,
@@ -114,7 +141,7 @@ impl Profile {
                 0xf22dc,
                 0x13ad5c,
                 0x4e7a94,
-                None,
+                0x4e7836,
                 0x4e77c8,
                 0x4e77d0,
                 0x6f8f64,
@@ -130,7 +157,7 @@ impl Profile {
                 0x11ad6c,
                 0x16bc34,
                 0x555a64,
-                None,
+                0x5557fc,
                 0x555784,
                 0x55578c,
                 0x743744,
@@ -139,8 +166,17 @@ impl Profile {
             _ => return None,
         };
         let gba = |offset: u32| 0x0800_0000 + offset;
+        let pcm_clock = match code {
+            b"AP3J" => PcmClock {
+                phase_hz: Some(26_758),
+                ..PcmClock::SAMPLES_448
+            },
+            b"AP4J" | b"A5PJ" => PcmClock::SAMPLES_448,
+            _ => PcmClock::SAMPLES_352,
+        };
         Some(Self {
             name,
+            pcm_clock,
             format,
             bgm: gba(bgm),
             bgm_count: counts[0],
@@ -149,7 +185,7 @@ impl Profile {
             periods: gba(periods),
             volume: gba(volume),
             drums: gba(drums),
-            pcm_drums: pcm_drums.map(gba),
+            pcm_drums: gba(pcm_drums),
             sample_banks: gba(banks),
             transpose: gba(transpose),
             sample_base: gba(samples),

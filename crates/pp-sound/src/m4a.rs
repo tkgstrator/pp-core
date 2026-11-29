@@ -1,13 +1,11 @@
-//! Nintendo m4a SoundMain as PP6 runs it (docs/pp6-sound-driver.md §7):
-//! once per VBlank, step each SoundChannel's envelope and mix 352 samples
-//! at 21,024 Hz into 8-bit wrapping buffers (no reverb), resampling with
-//! linear interpolation (23-bit fraction, divFreq 399).
+//! Nintendo m4a SoundMain: step each SoundChannel once per VBlank and mix
+//! its PCM samples into 8-bit wrapping buffers using 23-bit interpolation.
 use crate::mem::Mem;
+use crate::profile::PcmClock;
 use crate::rom::Rom;
 
-pub const SAMPLES_PER_FRAME: usize = 352;
+const MAX_FRAME_SAMPLES: usize = 448;
 const MASTER_VOLUME: u32 = 14;
-const DIV_FREQ: u64 = 399;
 
 #[derive(Default, Clone)]
 struct Voice {
@@ -17,18 +15,38 @@ struct Voice {
     count: i64,
 }
 
+impl Voice {
+    fn advance(&mut self, samples: i64, loop_len: i64) -> bool {
+        if samples == 0 {
+            return true;
+        }
+        self.pos += samples;
+        self.count -= samples;
+        if self.count > 0 {
+            return true;
+        }
+        if loop_len <= 0 {
+            return false;
+        }
+        let wraps = 1 + (-self.count) / loop_len;
+        self.count += wraps * loop_len;
+        self.pos -= wraps * loop_len;
+        true
+    }
+}
+
 #[derive(Default)]
 pub struct M4a {
     voices: [Voice; 7],
 }
 
 /// One VBlank's mix: (right = FIFO A, left = FIFO B).
-pub type Segment = ([i8; SAMPLES_PER_FRAME], [i8; SAMPLES_PER_FRAME]);
+pub type Segment = ([i8; MAX_FRAME_SAMPLES], [i8; MAX_FRAME_SAMPLES]);
 
 impl M4a {
-    pub fn sound_main(&mut self, rom: &Rom, channels: &mut [Mem]) -> Segment {
-        let mut right = [0i8; SAMPLES_PER_FRAME];
-        let mut left = [0i8; SAMPLES_PER_FRAME];
+    pub fn sound_main(&mut self, rom: &Rom, channels: &mut [Mem], clock: PcmClock) -> Segment {
+        let mut right = [0i8; MAX_FRAME_SAMPLES];
+        let mut left = [0i8; MAX_FRAME_SAMPLES];
         for (c, v) in channels.iter_mut().zip(&mut self.voices) {
             let mut st = c.u8(0) as u32;
             if st & 0xc7 == 0 {
@@ -104,8 +122,9 @@ impl M4a {
                 st & 0x10 != 0,
                 env_r,
                 env_l,
-                &mut right,
-                &mut left,
+                &mut right[..clock.samples],
+                &mut left[..clock.samples],
+                clock,
             ) {
                 c.w8(0, 0);
             }
@@ -125,32 +144,89 @@ fn mix(
     env_l: i32,
     right: &mut [i8],
     left: &mut [i8],
+    clock: PcmClock,
 ) -> bool {
     let data = rom.bytes(v.wav + 0x10);
     let size = rom.r32(v.wav + 12) as i64;
-    let loop_start = rom.r32(v.wav + 8) as i64;
+    let loop_len = if looped {
+        size - rom.r32(v.wav + 8) as i64
+    } else {
+        0
+    };
     let at = |i: i64| data.get(i as usize).map_or(0, |&b| b as i8 as i64);
-    let step = (DIV_FREQ * freq) & 0xffff_ffff;
-    for n in 0..SAMPLES_PER_FRAME {
-        let (s0, s1) = (at(v.pos), at(v.pos + 1));
-        let s = (s0 + ((v.fw as i64 * (s1 - s0)) >> 23)) as i32;
-        right[n] = right[n].wrapping_add(((env_r * s) >> 8) as i8);
-        left[n] = left[n].wrapping_add(((env_l * s) >> 8) as i8);
-        v.fw += step;
-        let adv = (v.fw >> 23) as i64;
-        v.fw &= 0x7f_ffff;
-        if adv == 0 {
-            continue;
-        }
-        v.pos += adv;
-        v.count -= adv;
-        while v.count <= 0 {
-            if !looped || size <= loop_start {
+    let step = (clock.div_freq * freq) & 0xffff_ffff;
+    for n in 0..right.len() {
+        let fraction = if let Some(rate) = clock.phase_hz {
+            // PP3 divides the accumulated source frequency by the PCM rate
+            // before mixing. The reciprocal is only used for interpolation.
+            let adv = (v.fw / rate) as i64;
+            v.fw %= rate;
+            if !v.advance(adv, loop_len) {
                 return false;
             }
-            v.count += size - loop_start;
-            v.pos -= size - loop_start;
+            v.fw * clock.div_freq
+        } else {
+            v.fw
+        };
+        let (s0, s1) = (at(v.pos), at(v.pos + 1));
+        let s = (s0 + ((fraction as i64 * (s1 - s0)) >> 23)) as i32;
+        right[n] = right[n].wrapping_add(((env_r * s) >> 8) as i8);
+        left[n] = left[n].wrapping_add(((env_l * s) >> 8) as i8);
+        if clock.phase_hz.is_some() {
+            v.fw += freq;
+        } else {
+            v.fw += step;
+            let adv = (v.fw >> 23) as i64;
+            v.fw &= 0x7f_ffff;
+            if !v.advance(adv, loop_len) {
+                return false;
+            }
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::profile::Profile;
+
+    #[test]
+    fn cartridge_pcm_buffer_and_timer_agree_for_each_vblank() {
+        for (code, revision, samples, cycles, div_freq) in [
+            (b"B8PJ", 0, 352, 798, 399),
+            (b"AP3J", 0, 448, 627, 313),
+            (b"AP4J", 1, 448, 627, 313),
+            (b"A5PJ", 0, 448, 627, 313),
+            (b"BP6J", 0, 352, 798, 399),
+            (b"BP7J", 0, 352, 798, 399),
+        ] {
+            let clock = Profile::select(code, revision).unwrap().pcm_clock;
+            assert_eq!(
+                (clock.samples, clock.fifo_cycles, clock.div_freq),
+                (samples, cycles, div_freq)
+            );
+            assert_eq!(clock.samples as u64 * clock.fifo_cycles, 280_896);
+        }
+    }
+
+    #[test]
+    fn pp3_hits_each_source_sample_at_its_native_pcm_rate() {
+        use super::{Rom, Voice, mix};
+        let clock = Profile::select(b"AP3J", 0).unwrap().pcm_clock;
+        let mut image = vec![0; 0x120];
+        image[0x10c..0x110].copy_from_slice(&8u32.to_le_bytes());
+        image[0x110..0x118].copy_from_slice(&[0, 16, 32, 48, 64, 80, 96, 112]);
+        let rom = Rom::from_image(&image);
+        let mut voice = Voice {
+            wav: 0x0800_0100,
+            count: 8,
+            ..Voice::default()
+        };
+        let (mut right, mut left) = ([0; 4], [0; 4]);
+        assert!(mix(
+            &rom, &mut voice, 26_758, false, 128, 128, &mut right, &mut left, clock
+        ));
+        assert_eq!(right, [0, 8, 16, 24]);
+        assert_eq!(left, right);
+    }
 }

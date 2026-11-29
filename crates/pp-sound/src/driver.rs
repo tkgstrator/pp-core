@@ -5,7 +5,7 @@
 use crate::apu::Apu;
 use crate::descriptor::{Descriptor, Slot};
 use crate::mem::Mem;
-use crate::profile::Profile;
+use crate::profile::{Format, Profile};
 use crate::rom::Rom;
 use std::rc::Rc;
 
@@ -159,6 +159,13 @@ impl Driver {
             cat: if se { 2 } else { 1 },
             param: 0,
         };
+        // The fixed-table drivers allow previously active channels to stop
+        // before starting a new BGM. The timer decrements this per slot.
+        let delay = if !se && profile.format == Format::FixedBgm {
+            3
+        } else {
+            0
+        };
         let mut mask = 0;
         for (slot, ptr) in desc.tracks {
             match slot {
@@ -167,9 +174,13 @@ impl Driver {
                         self.iowrite(0x4000060, 8);
                     }
                     self.psg_init(slot, &req, ptr);
+                    self.psg[slot].w8(0x16, delay);
                     mask |= enabled;
                 }
-                Slot::Pcm(slot) => self.pcm_init(slot, &req, ptr),
+                Slot::Pcm(slot) => {
+                    self.pcm_init(slot, &req, ptr);
+                    self.pcm[slot].w8(4, delay);
+                }
             }
         }
         if mask != 0 {

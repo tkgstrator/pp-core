@@ -217,7 +217,6 @@ impl Driver {
             let b = self.byte();
             self.t().w8(0x26, b)
         }
-        let drum_table = self.profile.pcm_drums;
         let t = self.t();
         let mut v = ((op & 15) * 8 + s16(t.u16(0x4a)) + s16(t.u16(0x4c))) * t.u8(0x1a);
         if v < 0 {
@@ -227,10 +226,9 @@ impl Driver {
             v = 0x7fff;
         }
         t.w8(0x25, v >> 7);
-        if t.u8(0x26) > 0x4f
-            && let Some(drums) = drum_table
-        {
+        if t.u8(0x26) > 0x4f {
             let i = (t.u8(0x26) - 0x50) as u32;
+            let drums = self.profile.pcm_drums;
             let (local, tr) = (self.r16(drums + 4 * i), self.r16(drums + 4 * i + 2));
             let bank0 = self.r32(self.profile.sample_banks) as u32;
             let wav = self.r32(bank0 + 4 * (local & 0xff) as u32) + self.profile.sample_base as i64;

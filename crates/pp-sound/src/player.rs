@@ -2,7 +2,7 @@
 //! VBlank runs m4a SoundMain, the 512 Hz frame sequencer clocks the PSG, and
 //! the DACs are sampled every 512 cycles (32,768 Hz, like mGBA).
 use crate::driver::Driver;
-use crate::m4a::{M4a, SAMPLES_PER_FRAME, Segment};
+use crate::m4a::{M4a, Segment};
 use crate::rom::Rom;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -11,7 +11,6 @@ pub const NATIVE_RATE: u32 = 32768;
 const SAMPLE_CYCLES: u64 = 512;
 const TIMER2_CYCLES: u64 = 64 * 1049;
 const VBLANK_CYCLES: u64 = 280_896;
-const FIFO_CYCLES: u64 = 798;
 const FRAME_SEQ_CYCLES: u64 = 32_768;
 
 pub struct Player {
@@ -88,6 +87,7 @@ impl Player {
     /// The next 32,768 Hz sample as (left, right) 10-bit DAC levels.
     pub fn next_dac(&mut self) -> (i32, i32) {
         let t = self.now;
+        let clock = self.driver.profile.pcm_clock;
         loop {
             let next = self.next_timer.min(self.next_vblank).min(self.next_seq);
             if next > t {
@@ -102,7 +102,7 @@ impl Player {
                 self.next_timer += TIMER2_CYCLES;
             } else {
                 let rom = self.driver.rom.clone();
-                let seg = self.m4a.sound_main(&rom, &mut self.driver.ch);
+                let seg = self.m4a.sound_main(&rom, &mut self.driver.ch, clock);
                 self.segments.push_back((next + self.pcm_latency, seg));
                 self.next_vblank += VBLANK_CYCLES;
             }
@@ -113,7 +113,7 @@ impl Player {
         }
         let (fa, fb) = match self.segments.front() {
             Some((start, (r, l))) if *start <= t => {
-                let i = (((t - start) / FIFO_CYCLES) as usize).min(SAMPLES_PER_FRAME - 1);
+                let i = (((t - start) / clock.fifo_cycles) as usize).min(clock.samples - 1);
                 (r[i] as i32, l[i] as i32)
             }
             _ => (0, 0),

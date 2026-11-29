@@ -33,6 +33,11 @@ fn each_cartridge_starts_its_first_bgm_from_its_own_table() {
             player.next_dac();
         }
         assert!(player.active(), "{name}");
+        if width == 32 {
+            // Phase 0 has decremented PCM slot zero once; PSG runs in phase 2.
+            assert_eq!(player.driver.pcm[0].u8(4), 2, "{name}");
+            assert_eq!(player.driver.psg[0].u8(0x16), 3, "{name}");
+        }
     }
 }
 
@@ -103,4 +108,24 @@ fn pp6_blob_allows_game_authored_songs_beyond_native_ids() {
         player.next_dac();
     }
     assert!(player.active());
+}
+
+#[test]
+fn pp7_pcm_percussion_selects_sample_and_pitch_from_rom_table() {
+    let mut image = vec![0u8; 0x55_5800];
+    image[0xac..0xb0].copy_from_slice(b"BP7J");
+    // BGM 0x40, one PCM track. Note pitch 0x50 selects the first drum.
+    image[0x160ac4..0x160acc].copy_from_slice(&[0, 1, 0, 0, 0, 2, 0, 8]);
+    image[0x200..0x207].copy_from_slice(&[0xd1, 0, 0x0f, 4, 2, 0x50, 0xc0]);
+    image[0x555784..0x555788].copy_from_slice(&0x0800_0300u32.to_le_bytes());
+    image[0x5557fc..0x555800].copy_from_slice(&[1, 0, 0x23, 1]);
+    image[0x304..0x308].copy_from_slice(&0x20u32.to_le_bytes());
+    let mut player = Player::new(Rc::new(Rom::from_image(&image)));
+    player.play_bgm(0x40);
+    for _ in 0..135 {
+        player.next_dac();
+    }
+    assert_eq!(player.driver.ch[0].u32(0x24), 0x0874_3764);
+    assert_eq!(player.driver.pcm[0].u16(0x2a), 0x0123);
+    assert_eq!(player.driver.pcm[0].u8(0x26), 0x18);
 }

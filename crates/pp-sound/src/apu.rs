@@ -86,9 +86,6 @@ pub struct Apu {
     wave: Channel,
     noise: Channel,
     lfsr: u16,
-    /// LFSR steps and high outputs since the last sample (mGBA averages noise).
-    noise_steps: u32,
-    noise_high: u32,
     sweep_timer: u8,
     sweep_freq: u32,
     step: u32,
@@ -103,8 +100,6 @@ impl Apu {
             wave: Channel::default(),
             noise: Channel::default(),
             lfsr: 0x7fff,
-            noise_steps: 0,
-            noise_high: 0,
             sweep_timer: 0,
             sweep_freq: 0,
             step: 0,
@@ -234,8 +229,6 @@ impl Apu {
             if narrow {
                 self.lfsr = (self.lfsr & !0x40) | (bit << 6);
             }
-            self.noise_steps += 1;
-            self.noise_high += (self.lfsr & 1 == 0) as u32;
         }
     }
 
@@ -315,10 +308,9 @@ impl Apu {
         }
         if self.noise.on {
             let vol = self.noise.env.vol as i32;
-            ch[3] = if self.lfsr & 1 == 0 { vol } else { 0 };
+            // The complemented LFSR stores the current feedback bit at bit 14.
+            ch[3] = if self.lfsr & 0x4000 == 0 { vol } else { 0 };
         }
-        self.noise_steps = 0;
-        self.noise_high = 0;
         let l = self.reg(0x80);
         let side = |enable: u16, master: u16| -> i32 {
             let sum: i32 = (0..4).filter(|i| enable >> i & 1 != 0).map(|i| ch[i]).sum();
@@ -354,5 +346,27 @@ impl Apu {
     }
     pub fn bias(&self) -> i32 {
         (self.reg(0x88) & 0x3fe) as i32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Apu;
+
+    #[test]
+    fn noise_uses_the_feedback_bit_in_both_width_modes() {
+        for (width, first_low_step) in [(0, 15), (8, 7)] {
+            let mut apu = Apu::new();
+            apu.write(0x80, 0x8800);
+            apu.write(0x78, 0xf000);
+            apu.write(0x7c, 0x8000 | width);
+            assert_eq!(apu.output(), (0, 0));
+            for _ in 1..first_low_step {
+                apu.advance(32);
+                assert_eq!(apu.output(), (15, 15));
+            }
+            apu.advance(32);
+            assert_eq!(apu.output(), (0, 0));
+        }
     }
 }
